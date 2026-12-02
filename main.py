@@ -225,9 +225,6 @@ class TrayApp:
         # Disconnect our own slots first so if the stuck call eventually
         # does complete, it can't clobber state for whatever refresh runs
         # next; deleteLater() stays connected so Qt still cleans it up.
-        logging.getLogger("refresh").error(
-            "Refresh timed out after %d ms", WATCHDOG_TIMEOUT_MS
-        )
         if self._worker is not None:
             try:
                 self._worker.succeeded.disconnect(self._on_refresh_succeeded)
@@ -269,6 +266,7 @@ class TrayApp:
             self.detail_window.update_result(result)
 
     def _on_refresh_failed(self, message: str) -> None:
+        logging.getLogger("refresh").warning("Refresh failed: %s", message)
         # UsageService already retried transient failures (network blip,
         # half-loaded page, momentary 5xx) a few times internally before
         # this ever fires - so once we get here, retrying further silently
