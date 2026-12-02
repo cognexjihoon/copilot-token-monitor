@@ -21,7 +21,7 @@ from PySide6.QtGui import QAction, QFont
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from config import APP_DIR, AppConfig
-from icon_factory import make_error_icon, make_icon
+from icon_factory import make_error_icon, make_icon, make_stale_icon
 from scrape_client import ScrapeError
 from ui_detail import DetailWindow
 from ui_settings import SettingsDialog
@@ -267,18 +267,27 @@ class TrayApp:
 
     def _on_refresh_failed(self, message: str) -> None:
         logging.getLogger("refresh").warning("Refresh failed: %s", message)
-        # UsageService already retried transient failures (network blip,
-        # half-loaded page, momentary 5xx) a few times internally before
-        # this ever fires - so once we get here, retrying further silently
-        # or trusting a stale last-known value isn't safe: the user could
-        # keep burning tokens against a number that's actually out of
-        # date (e.g. an expired session masked behind old data). Always
-        # surface the failure immediately instead.
-        self.tray.setIcon(make_error_icon())
-        self.tray.setToolTip(f"Copilot 사용량 모니터 - 오류: {message}")
-        self.status_action.setText("상태: 오류 (설정/토큰 확인)")
+        if self._last_result is None:
+            self.tray.setIcon(make_error_icon())
+            self.tray.setToolTip(f"Copilot 사용량 모니터 - 오류: {message}")
+            self.status_action.setText("상태: 오류 (설정/토큰 확인)")
+        else:
+            snap = self._last_result.snapshot
+            last_updated = self._last_result.last_updated.strftime("%Y-%m-%d %H:%M:%S")
+            self.tray.setIcon(make_stale_icon(snap.usage_pct))
+            self.tray.setToolTip(
+                f"오래된 Copilot 사용량: {snap.used:,.0f} / {snap.quota:,.0f} "
+                f"({snap.usage_pct:.1f}%)\n마지막 정상 조회: {last_updated}\n오류: {message}"
+            )
+            self.status_action.setText(f"상태: 갱신 실패 - 이전 값 {snap.usage_pct:.1f}%")
         if self.detail_window is not None and self.detail_window.isVisible():
-            self.detail_window.show_error(message)
+            if self._last_result is None:
+                self.detail_window.show_error(message)
+            else:
+                last_updated = self._last_result.last_updated.strftime("%Y-%m-%d %H:%M:%S")
+                self.detail_window.show_error(
+                    f"{message}\n마지막 정상 조회: {last_updated} (이전 값 표시 중)"
+                )
 
 
 def main() -> int:

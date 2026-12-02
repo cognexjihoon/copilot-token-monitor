@@ -147,3 +147,8 @@ def make_icon(pct: float, color: str) -> QIcon:
 
 def make_error_icon() -> QIcon:
     return _draw_badge("#7f8c8d", "?")
+
+
+def make_stale_icon(pct: float) -> QIcon:
+    text = "!" if pct >= 100 else f"{int(min(pct, 99))}"
+    return _draw_badge("#7f8c8d", text)
