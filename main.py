@@ -2,6 +2,9 @@
 AI-credit usage against a monthly quota, paced by business days."""
 from __future__ import annotations
 
+import faulthandler
+import logging
+import logging.handlers
 import sys
 
 import truststore
@@ -13,11 +16,11 @@ import truststore
 # OS trust store instead so it sees the same certs a real browser does.
 truststore.inject_into_ssl()
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, QtMsgType, Signal, qInstallMessageHandler
 from PySide6.QtGui import QAction, QFont
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
-from config import AppConfig
+from config import APP_DIR, AppConfig
 from icon_factory import make_error_icon, make_icon
 from scrape_client import ScrapeError
 from ui_detail import DetailWindow
@@ -33,6 +36,51 @@ from usage_service import RefreshResult, UsageService
 # the delay between them) so a legitimately-retrying refresh isn't mistaken
 # for a stuck one.
 WATCHDOG_TIMEOUT_MS = 100_000
+_CRASH_LOG_FILE = None
+
+
+def _configure_diagnostics() -> None:
+    global _CRASH_LOG_FILE
+
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    handler = logging.handlers.RotatingFileHandler(
+        APP_DIR / "app.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8"
+    )
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=[handler],
+        force=True,
+    )
+
+    crash_log_path = APP_DIR / "crash.log"
+    if crash_log_path.exists() and crash_log_path.stat().st_size > 1_000_000:
+        crash_log_path.replace(crash_log_path.with_suffix(".log.1"))
+    _CRASH_LOG_FILE = crash_log_path.open("a", encoding="utf-8", buffering=1)
+    faulthandler.enable(file=_CRASH_LOG_FILE, all_threads=True)
+
+    def handle_uncaught_exception(exc_type, exc_value, exc_traceback) -> None:
+        if issubclass(exc_type, KeyboardInterrupt):
+            sys.__excepthook__(exc_type, exc_value, exc_traceback)
+            return
+        logging.getLogger("app").critical(
+            "Uncaught exception", exc_info=(exc_type, exc_value, exc_traceback)
+        )
+
+    sys.excepthook = handle_uncaught_exception
+
+    levels = {
+        QtMsgType.QtDebugMsg: logging.DEBUG,
+        QtMsgType.QtInfoMsg: logging.INFO,
+        QtMsgType.QtWarningMsg: logging.WARNING,
+        QtMsgType.QtCriticalMsg: logging.ERROR,
+        QtMsgType.QtFatalMsg: logging.CRITICAL,
+    }
+
+    def handle_qt_message(mode, context, message) -> None:
+        logging.getLogger("qt").log(levels.get(mode, logging.ERROR), "%s", message)
+
+    qInstallMessageHandler(handle_qt_message)
 
 
 class RefreshWorker(QObject):
@@ -49,6 +97,7 @@ class RefreshWorker(QObject):
         except ScrapeError as exc:
             self.failed.emit(str(exc))
         except Exception as exc:  # unexpected errors must not silently kill the poll loop
+            logging.getLogger("refresh").exception("Unexpected refresh error")
             self.failed.emit(f"예상치 못한 오류: {exc}")
         else:
             self.succeeded.emit(result)
@@ -176,6 +225,9 @@ class TrayApp:
         # Disconnect our own slots first so if the stuck call eventually
         # does complete, it can't clobber state for whatever refresh runs
         # next; deleteLater() stays connected so Qt still cleans it up.
+        logging.getLogger("refresh").error(
+            "Refresh timed out after %d ms", WATCHDOG_TIMEOUT_MS
+        )
         if self._worker is not None:
             try:
                 self._worker.succeeded.disconnect(self._on_refresh_succeeded)
@@ -196,6 +248,7 @@ class TrayApp:
         )
 
     def _on_refresh_succeeded(self, result: RefreshResult) -> None:
+        logging.getLogger("refresh").info("Refresh succeeded")
         self._last_result = result
         snap = result.snapshot
         self.tray.setIcon(make_icon(snap.usage_pct, snap.color))
@@ -231,6 +284,8 @@ class TrayApp:
 
 
 def main() -> int:
+    _configure_diagnostics()
+    logging.getLogger("app").info("Starting Copilot Usage Monitor")
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
 
